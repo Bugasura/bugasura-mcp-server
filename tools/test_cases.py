@@ -1,5 +1,5 @@
 """Bugasura MCP tools: test_cases."""
-import html, json
+import copy, html, json
 from typing import Any, List, Literal, Optional
 
 from fastmcp import Context
@@ -8,7 +8,7 @@ from pydantic import Field
 from config.config import (
     logger, AGENT_LABELS, BROWSER_AGENT_PLATFORM_TYPES, MOBILE_AGENT_PLATFORM_TYPES, TestCaseExecutionStatus,
     TestCasePlatformType, TestCaseResultStatus, TestCaseStatus, TEST_CASE_COMMENT_PICKER_PAGE_SIZE,
-    TEST_CASE_PICKER_PAGE_SIZE,
+    REDACTED_VALUE, TEST_CASE_PICKER_PAGE_SIZE, TEST_DATA_NAME_FIELDS, TEST_DATA_VALUE_FIELDS,
 )
 from core.app import mcp
 from utils.attachments import (
@@ -18,7 +18,8 @@ from utils.attachments import (
 from utils.auth import fetch_user_context, get_api_key, validate_api_key
 from utils.client import make_api_request
 from utils.formatting import (
-    filter_large_fields, paginate_upstream, picker_offset_past_end, picker_paging, respond, upstream_failure,
+    contains_redacted, filter_large_fields, paginate_upstream, picker_offset_past_end, picker_paging, respond,
+    upstream_failure,
 )
 from utils.output_types import ToolResponse
 from utils.resolvers import IdOrName, find_user_ids_by_names_or_emails, select_team_project_context
@@ -245,12 +246,6 @@ async def list_test_cases(
             group_key = str(tc.get('sub_feature_name') or tc.get('feature_name') or 'Uncategorised')
             if group_key not in groups:
                 groups[group_key] = []
-            steps_raw = tc.get('test_steps') or []
-            if isinstance(steps_raw, str):
-                try:
-                    steps_raw = json.loads(steps_raw)
-                except Exception:
-                    steps_raw = [{'action': steps_raw}]
             entry = {
                 'test_case_number': tc.get('test_case_number'),
                 'test_case_id': tc.get('test_case_id'),
@@ -261,9 +256,8 @@ async def list_test_cases(
                 'platform': tc.get('platform_type'),
                 'test_conditions': tc.get('test_conditions') or '',
                 'test_idea': tc.get('test_idea') or '',
-                # test_data is a display string ("key : value | ..."); original_test_data is the stored value, HTML-escaped.
-                'test_data': html.unescape(tc.get('original_test_data') or '') or tc.get('test_data') or '',
-                'steps': [s.get('action') for s in steps_raw if isinstance(s, dict) and s.get('action')],
+                'test_data': _listed_test_data(tc),
+                'steps': _listed_steps(tc.get('test_steps')),
                 'acceptance_criteria': tc.get('acceptance_criteria') or '',
                 'execution_status': tc.get('execution_status') or '',
                 'test_case_status': tc.get('test_case_status') or 'PENDING',
@@ -771,6 +765,9 @@ async def update_test_case(
     if test_idea is not None:
         tc_details['test_idea'] = test_idea
     if test_data is not None:
+        test_data, masked_error = _restore_masked_test_data(test_data, tc_data.get('test_data'))
+        if masked_error:
+            return masked_error
         tc_details['test_data'] = _test_data_text(test_data)
     if platform_type is not None:
         tc_details['platform_type'] = platform_type
@@ -1905,9 +1902,21 @@ async def _agent_progress(api_key, team_id, project_id, sprint_id, test_run_exec
     if not (isinstance(resp, dict) and resp.get('status') == 'OK'):
         return {'available': False,
                 'message': (resp.get('message') if isinstance(resp, dict) else '') or 'No progress recorded yet'}
-    progress = resp.get('TestpertAgentExecution') if isinstance(resp.get('TestpertAgentExecution'), dict) else {}
-    steps = progress.get('testCaseSteps') or progress.get('apiExecutionLogs') or []
-    steps = steps if isinstance(steps, list) else []
+    # The API sends the progress file as a JSON string, as the web app's JSON.parse shows.
+    progress = resp.get('TestpertAgentExecution')
+    if isinstance(progress, str):
+        try:
+            progress = json.loads(progress) if progress.strip() else {}
+        except ValueError:
+            logger.warning(f"Unreadable agent progress for testcase_id={testcase_id}")
+            progress = {}
+    progress = progress if isinstance(progress, dict) else {}
+    # Same step lists, in the same order, as the web app's progress modal.
+    if str(progress.get('isApiExecution')) == '1':
+        steps = progress.get('apiExecutionSteps') or progress.get('apiExecutionLogs') or []
+    else:
+        steps = progress.get('testCaseSteps') or []
+    steps = [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
     out = {
         'attempt': resp.get('resolvedAttemptNumber'),
         'progress_status': progress.get('progressExecutionStatus'),
@@ -1915,11 +1924,22 @@ async def _agent_progress(api_key, team_id, project_id, sprint_id, test_run_exec
         'duration': progress.get('executionDuration'),
         'steps_reported': len(steps),
     }
-    last = steps[-1] if steps and isinstance(steps[-1], dict) else {}
-    last_step = {k: last.get(k) for k in ('task_index', 'name', 'result') if last.get(k) not in (None, '')}
-    if last_step:
-        out['last_step'] = last_step
-    return {k: v for k, v in out.items() if v not in (None, '')}
+    if steps:
+        out['last_step'] = _agent_step_summary(steps[-1])
+    failed = next((s for s in steps if str(s.get('result') or '').lower() in ('fail', 'blocked')), None)
+    if failed:
+        out['failed_step'] = _agent_step_summary(failed)
+    return {k: v for k, v in out.items() if v not in (None, '', {})}
+
+
+def _agent_step_summary(step: dict) -> dict:
+    """Number, name and result of an agent step, under the field names the web app falls back through."""
+    def first(*keys):
+        return next((step[k] for k in keys if step.get(k) not in (None, '')), None)
+    summary = {'task_index': first('taskIndex', 'task_index', 'stepNumber', 'order'),
+               'name': first('name', 'step_name', 'scenario_name'),
+               'result': first('result', 'status')}
+    return {k: v for k, v in summary.items() if v is not None}
 
 
 @mcp.tool(
@@ -2125,7 +2145,7 @@ async def assign_test_cases_to_agent(
     title = "Run Agent Test Cases",
     description = (
         "Run or check the agent test cases of a test run. action='status' reports each agent-assigned test case: its "
-        "execution status and the latest agent attempt (steps reported, last step, message). action='start' queues them "
+        "execution status and the latest agent attempt (steps reported, last step, first failed step, message). action='start' queues them "
         "for the agents, as the Run agent button in Bugasura does: it sets the execution status to NEW, skipping test "
         "cases already queued or running. The agents poll for queued test cases, so they start on their own shortly "
         "after, not during this call. Every start is a new agent execution that uses AI credits, so pass testcase_ids to "
@@ -2547,6 +2567,82 @@ def _normalise_steps(steps):
         # Only a JSON list is a step list; any other text, even "123", is one step per line.
         steps = parsed if isinstance(parsed, list) else [line.strip() for line in steps.splitlines() if line.strip()]
     return json.dumps([s if isinstance(s, dict) else {'step': str(i), 'action': s, 'execution_status': ''} for i, s in enumerate(steps, 1)])
+
+
+def _parse_test_data(raw):
+    """Test data as a list or object when it is (HTML-escaped) JSON; anything else as None."""
+    if isinstance(raw, (list, dict)):
+        return raw
+    try:
+        parsed = json.loads(html.unescape(raw or '').strip())
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (list, dict)) else None
+
+
+def _restore_masked_test_data(test_data, stored_raw):
+    """Put the stored secret back where test_data still holds REDACTED_VALUE from an earlier result.
+    Only an unambiguous entry is restored (its name once in both lists); anything else is refused, never saved."""
+    if not contains_redacted(test_data):
+        return test_data, None
+    incoming = copy.deepcopy(_parse_test_data(test_data))
+    stored = _parse_test_data(stored_raw)
+
+    def entry_name(item):
+        return next((item[f] for f in TEST_DATA_NAME_FIELDS if isinstance(item, dict) and item.get(f)), None)
+    if isinstance(incoming, dict) and isinstance(stored, dict):
+        for k, v in incoming.items():
+            if v == REDACTED_VALUE and k in stored:
+                incoming[k] = stored[k]
+    elif isinstance(incoming, list) and isinstance(stored, list):
+        for item in incoming:
+            name = entry_name(item)
+            field = next((f for f in TEST_DATA_VALUE_FIELDS if isinstance(item, dict) and item.get(f) == REDACTED_VALUE), None)
+            if field is None or name is None:
+                continue
+            matches = [s for s in stored if entry_name(s) == name]
+            if len(matches) == 1 and sum(entry_name(i) == name for i in incoming) == 1:
+                item[field] = next((matches[0][f] for f in TEST_DATA_VALUE_FIELDS if f in matches[0]), item[field])
+    if incoming is None or contains_redacted(incoming):
+        return None, {'status': 'failed', 'error_type': 'ValidationError',
+                      'error': f'test_data contains {REDACTED_VALUE}, a value masked in an earlier result',
+                      'message': 'Nothing was saved. Pass the real value, or leave test_data out to keep what is '
+                                 'stored. A masked entry is only restored when its key appears once in the stored '
+                                 'and in the new test data.'}
+    return incoming, None
+
+
+def _listed_steps(raw) -> list:
+    """The step actions of a sprint listing row. Its test_steps is JSON with every " turned into a backtick by the sprint API,
+    so that form is read back too; text that is neither is one step."""
+    steps = raw
+    if isinstance(raw, str):
+        steps = None
+        for text in (raw, raw.replace('`', '"')):
+            try:
+                steps = json.loads(text)
+                break
+            except ValueError:
+                continue
+        if not isinstance(steps, list):
+            steps = [raw] if raw.strip() else []
+    if not isinstance(steps, list):
+        return []
+    actions = [s.get('action') if isinstance(s, dict) else s for s in steps]
+    return [a for a in actions if isinstance(a, str) and a.strip()]
+
+
+def _listed_test_data(tc: dict):
+    """A listed test case's test data: the stored JSON as a list (or object), plain text as text.
+    original_test_data is the stored value, HTML-escaped; test_data is only a "key : value | ..." display string."""
+    stored = html.unescape(tc.get('original_test_data') or '').strip()
+    if not stored:
+        return tc.get('test_data') or ''
+    try:
+        parsed = json.loads(stored)
+    except ValueError:
+        return stored
+    return parsed if isinstance(parsed, (list, dict)) else stored
 
 
 def _test_data_text(test_data) -> str:

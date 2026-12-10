@@ -17,7 +17,7 @@ from typing import Any, List, Literal, Optional
 from pydantic import Field
 
 from config.config import (
-    logger, TEST_DATA_APP_BUILD_CATEGORY, TEST_DATA_APP_BUILD_EXTS,
+    logger, REDACTED_VALUE, TEST_DATA_APP_BUILD_CATEGORY, TEST_DATA_APP_BUILD_EXTS,
     TEST_DATA_CATEGORY_DESCRIPTION_MAX_LENGTH, TEST_DATA_DB_META_KEYS, TEST_DATA_DEFAULT_FILE_CATEGORIES,
     TEST_DATA_DEFAULT_VARIABLE_KEYS, TEST_DATA_DESCRIPTION_MAX_LENGTH, TEST_DATA_FILE_EXTS,
     TEST_DATA_GLOBALS_SCOPE, TEST_DATA_MAX_FILE_SIZE_MB, TEST_DATA_MAX_FILES_PER_UPLOAD,
@@ -664,6 +664,12 @@ async def update_test_data_variable(
     if context.get('status') != 'OK':
         return context
 
+    # A value masked in an earlier result means "keep it"; any other text holding the mask would replace the secret.
+    if value == REDACTED_VALUE:
+        value = None
+    elif value is not None and REDACTED_VALUE in value:
+        return _failure_envelope(f'value contains {REDACTED_VALUE}, a value masked in an earlier result',
+                                 'Nothing was saved. Pass the real value, or leave value out to keep what is stored.')
     if value is None and new_variable_key is None and description is None and is_active is None:
         return _failure_envelope('Nothing to update',
                      'Pass at least one of value, new_variable_key, description or is_active.')

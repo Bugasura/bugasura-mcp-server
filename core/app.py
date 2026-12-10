@@ -14,14 +14,14 @@ from mcp_types import Icon
 
 from config.config import (
     API_BASE, BUGASURA_WEBSITE_URL, ERROR_STATUSES, MCP_CONNECT_URL, MCP_PUBLIC_BASE_URL,
-    MCP_SERVER_ICON_SVG_URL, MCP_SERVER_ICON_URL, MCP_SERVER_NAME, OPENAI_APPS_CHALLENGE_TOKEN, STDIO_ONLY_TOOLS,
-    logger,
+    MCP_SERVER_ICON_SVG_URL, MCP_SERVER_ICON_URL, MCP_SERVER_NAME, OPENAI_APPS_CHALLENGE_TOKEN, REDACTED_INPUT_ARGS,
+    REDACTED_INPUT_RESTORED, REDACTED_VALUE, STDIO_ONLY_TOOLS, logger,
 )
 from core.oauth import build_auth_provider
 from core.uploads import sweep_periodically, upload_files, upload_page
 from utils.auth import get_api_key, validate_api_key
 from utils.client import in_http_request
-from utils.formatting import redact_secrets
+from utils.formatting import contains_redacted, redact_secrets
 from utils.resolvers import resolve_team_identifier
 
 
@@ -30,7 +30,7 @@ from utils.resolvers import resolve_team_identifier
 auth = build_auth_provider()
 
 # Reported by /health and by server/discover (serverInfo.version)
-SERVER_VERSION = "3.6.0"
+SERVER_VERSION = "3.6.1"
 
 # Returned by server/discover; how an assistant should drive the tools.
 SERVER_INSTRUCTIONS = """\
@@ -120,6 +120,25 @@ class SecretRedactionMiddleware(Middleware):
         return clean
 
 
+class RedactedInputMiddleware(Middleware):
+    """Refuse test data that still holds a masked value, so a password shown as [REDACTED] is never saved as that text."""
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next):
+        name, arguments = context.message.name, context.message.arguments or {}
+        masked = [arg for arg in REDACTED_INPUT_ARGS.get(name, ())
+                  if (name, arg) not in REDACTED_INPUT_RESTORED and contains_redacted(arguments.get(arg))]
+        if not masked:
+            return await call_next(context)
+        tool = await context.fastmcp_context.fastmcp.get_tool(name)
+        result = tool.convert_result({
+            'status': 'failed', 'error_type': 'ValidationError',
+            'error': f"{', '.join(masked)} contains {REDACTED_VALUE}, a value masked in an earlier result",
+            'message': f"Nothing was saved. Pass the real value, or leave {', '.join(masked)} out to keep what is stored.",
+        })
+        result.is_error = True
+        return result
+
+
 class TeamNameMiddleware(Middleware):
     """Accept a team name wherever a tool takes team_id: swap it for the numeric id before the arguments are validated."""
 
@@ -175,6 +194,7 @@ mcp.add_middleware(SecretRedactionMiddleware())
 mcp.add_middleware(ToolErrorFlagMiddleware())
 mcp.add_middleware(ToolTitleAnnotationMiddleware())
 mcp.add_middleware(StdioOnlyToolsMiddleware())
+mcp.add_middleware(RedactedInputMiddleware())
 mcp.add_middleware(TeamNameMiddleware())
 
 

@@ -93,7 +93,8 @@ async def find_project_by_name(
         dict: {
             'status': 'OK',
             'query': str,           # The search term used
-            'matches': [
+            'total': int, 'count': int, 'offset': 0, 'has_more': False, 'next_offset': None,
+            'items': [
                 {
                     'team_id': int,
                     'team_name': str,
@@ -103,8 +104,7 @@ async def find_project_by_name(
                     'platform_type': str
                 },
                 ...
-            ],
-            'count': int            # Number of matches found
+            ]
         }
 
     Example:
@@ -130,7 +130,7 @@ async def find_project_by_name(
     matches = search['matches']
 
     return respond(paginated(matches, total=len(matches), offset=0,
-                      query=project_name, matches=matches), response_format)
+                      query=project_name), response_format)
 
 
 @mcp.tool(
@@ -157,7 +157,8 @@ async def find_team_by_name(
         dict: {
             'status': 'OK',
             'query': str,           # The search term used
-            'matches': [
+            'total': int, 'count': int, 'offset': 0, 'has_more': False, 'next_offset': None,
+            'items': [
                 {
                     'team_id': int,
                     'team_name': str,
@@ -166,8 +167,7 @@ async def find_team_by_name(
                     'is_expired': int   # 1 = subscription lapsed, team is unusable
                 },
                 ...
-            ],
-            'count': int            # Number of matches found
+            ]
         }
 
     Example:
@@ -207,4 +207,4 @@ async def find_team_by_name(
             })
 
     return respond(paginated(matches, total=len(matches), offset=0,
-                      query=team_name, matches=matches), response_format)
+                      query=team_name), response_format)

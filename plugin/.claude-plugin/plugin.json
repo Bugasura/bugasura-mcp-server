@@ -1,6 +1,6 @@
 {
   "name": "bugasura",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "Bug tracking and test management in Bugasura: issues, test cases, sprints, test runs, requirements, knowledge base and TestPert AI test generation.",
   "author": {
     "name": "Bugasura",
@@ -10,6 +10,7 @@
   "homepage": "https://github.com/Bugasura/bugasura-mcp-server#readme",
   "repository": "https://github.com/Bugasura/bugasura-mcp-server",
   "license": "MIT",
+  "icon": ".claude-plugin/icon.png",
   "privacyPolicyUrl": "https://bugasura.io/privacy/",
   "keywords": ["bug tracking", "test management", "qa", "test cases", "sprints", "issues"]
 }

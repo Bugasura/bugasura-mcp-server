@@ -1,8 +1,14 @@
 """Response formatting: markdown rendering, pagination envelopes, and response sanitising."""
+import html
 import json
+import re
 from typing import Any, Optional
 
-from config.config import MARKDOWN_EXTRA_LIST_KEYS, MARKDOWN_MAX_OPTIONS, SECRET_RESPONSE_KEYS, logger
+from config.config import (
+    HTML_ESCAPED_TEXT_KEYS, JSON_TEXT_KEYS, MARKDOWN_EXTRA_LIST_KEYS, MARKDOWN_MAX_DEPTH, MARKDOWN_MAX_OPTIONS,
+    REDACTED_VALUE, SECRET_NAME_PARTS, SECRET_NAME_WORDS, SECRET_RESPONSE_KEYS, TEST_DATA_NAME_FIELDS,
+    TEST_DATA_TEXT_FIELDS, TEST_DATA_VALUE_FIELDS, logger,
+)
 
 
 # Keys stripped from the upstream response before merging "extras" into the
@@ -74,15 +80,39 @@ def _render_markdown(data: Any, title: Optional[str] = None) -> str:
                 lines.extend(_markdown_item_line(item) for item in extra[:50])
         return "\n".join(lines)
 
-    # Generic detail view: key-value dump, skipping verbose/null fields
-    for k, v in data.items():
-        if v is None or v == '' or k in ('status',):
-            continue
-        if isinstance(v, (dict, list)) and len(str(v)) > 400:
-            lines.append(f"- **{k}**: _(collapsed — {len(v) if hasattr(v, '__len__') else '?'} entries)_")
-        else:
-            lines.append(f"- **{k}**: {v}")
+    # Generic detail view: every field as nested bullets, so records inside lists (get_issue, get_test_case) show
+    lines.extend(_markdown_fields({k: v for k, v in data.items() if k != 'status'}))
     return "\n".join(lines) if lines else json.dumps(data, indent=2)
+
+
+def _markdown_fields(data: dict, depth: int = 0) -> list:
+    """Nested markdown bullets for a dict, skipping empty values; past MARKDOWN_MAX_DEPTH a value is inline JSON."""
+    pad = '  ' * depth
+    lines = []
+    for k, v in data.items():
+        if v is None or v == '' or v == [] or v == {}:
+            continue
+        if isinstance(v, (dict, list)) and depth >= MARKDOWN_MAX_DEPTH:
+            lines.append(f"{pad}- **{k}**: `{json.dumps(v, ensure_ascii=False)}`")
+        elif isinstance(v, dict):
+            lines.append(f"{pad}- **{k}**:")
+            lines.extend(_markdown_fields(v, depth + 1))
+        elif isinstance(v, list) and any(isinstance(item, (dict, list)) for item in v):
+            lines.append(f"{pad}- **{k}** ({len(v)}):")
+            for i, item in enumerate(v, 1):
+                # A one-record list (the API's usual wrapper) shows its fields directly.
+                record = item if isinstance(item, dict) else {'value': item}
+                if len(v) == 1:
+                    lines.extend(_markdown_fields(record, depth + 1))
+                else:
+                    lines.append(f"{pad}  - **#{i}**")
+                    lines.extend(_markdown_fields(record, depth + 2))
+        elif isinstance(v, list):
+            lines.append(f"{pad}- **{k}**: {', '.join(str(item) for item in v)}")
+        else:
+            text = str(v).replace('\n', '\n' + pad + '  ')
+            lines.append(f"{pad}- **{k}**: {text}")
+    return lines
 
 
 def _markdown_item_line(item: Any) -> str:
@@ -319,7 +349,8 @@ def filter_large_fields(data: dict) -> dict:
 
 
 def redact_secrets(data):
-    """Return a copy of data with every credential-named key masked, at any depth (JSON strings included)."""
+    """Return a copy of data with credentials masked at any depth (JSON strings included): credential-named keys,
+    and the value of any test data entry or variable whose name looks secret, in text fields too."""
     if isinstance(data, str) and data.lstrip().startswith(('{', '[')):
         try:
             parsed = json.loads(data)
@@ -329,9 +360,113 @@ def redact_secrets(data):
         # Leave a string with nothing to mask as it was, so its formatting survives
         return data if redacted == parsed else json.dumps(redacted)
     if isinstance(data, dict):
-        return {k: ('[REDACTED]' if str(k).lower().replace('_', '') in SECRET_RESPONSE_KEYS and v not in (None, '')
-                    else redact_secrets(v))
-                for k, v in data.items()}
+        secret_entry = any(is_secret_name(data.get(f)) for f in TEST_DATA_NAME_FIELDS)
+        out = {}
+        for k, v in data.items():
+            if v in (None, ''):
+                out[k] = v
+            elif str(k).lower().replace('_', '') in SECRET_RESPONSE_KEYS or (secret_entry and k in TEST_DATA_VALUE_FIELDS):
+                out[k] = REDACTED_VALUE
+            elif k in TEST_DATA_TEXT_FIELDS:
+                out[k] = _redact_test_data_text(v) if isinstance(v, str) else redact_test_data(v)
+            else:
+                out[k] = redact_secrets(v)
+        return out
     if isinstance(data, list):
         return [redact_secrets(item) for item in data]
+    return data
+
+
+def redact_test_data(data):
+    """redact_secrets for parsed test data, which may also be a plain {name: value} object: secret names mask their value."""
+    if isinstance(data, dict):
+        return {k: REDACTED_VALUE if is_secret_name(k) and v not in (None, '') else v
+                for k, v in redact_secrets(data).items()}
+    if isinstance(data, list):
+        return [redact_test_data(item) for item in data]
+    return redact_secrets(data)
+
+
+def is_secret_name(name) -> bool:
+    """True for a test data key or variable name that looks like it holds a secret (passwordLogin, db_pass, apiToken)."""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    words = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name).lower()
+    if set(re.split(r'[^a-z0-9]+', words)) & SECRET_NAME_WORDS:
+        return True
+    squashed = re.sub(r'[^a-z0-9]', '', name.lower())
+    return any(part in squashed for part in SECRET_NAME_PARTS)
+
+
+# "name : value" / "name=value" markers in free text, and the sprint list's "0 : [type,key,value]" entries.
+_TEXT_NAME_MARKER = re.compile(r'([A-Za-z_][\w.-]*)\s*[:=]\s*')
+_BRACKET_ENTRY = re.compile(r'\[([^\[\],]*),([^\[\],]*),([^\[\]]*)\]')
+
+
+def _redact_test_data_text(text: str) -> str:
+    """Mask secret values in test data text: stored JSON (HTML-escaped or not) or name/value text."""
+    unescaped = html.unescape(text).strip()
+    if unescaped.startswith(('{', '[')):
+        try:
+            parsed = json.loads(unescaped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            redacted = redact_test_data(parsed)
+            return text if redacted == parsed else json.dumps(redacted)
+    text = _BRACKET_ENTRY.sub(
+        lambda m: f"[{m.group(1)},{m.group(2)},{REDACTED_VALUE}]" if is_secret_name(m.group(2)) else m.group(0), text)
+    return ''.join(_redact_name_value_line(part) for part in re.split(r'(\||\n)', text))
+
+
+def _redact_name_value_line(line: str) -> str:
+    """Mask the value after each secret-looking "name:" or "name=" in one line; a value runs to the next name."""
+    markers = list(_TEXT_NAME_MARKER.finditer(line))
+    out, pos = [], 0
+    for i, marker in enumerate(markers):
+        end = markers[i + 1].start() if i + 1 < len(markers) else len(line)
+        value = line[marker.end():end]
+        core = value.rstrip(' ,;')
+        if is_secret_name(marker.group(1)) and core.strip() and core.strip() != REDACTED_VALUE:
+            out.append(line[pos:marker.end()] + REDACTED_VALUE + value[len(core):])
+            pos = end
+    out.append(line[pos:])
+    return ''.join(out)
+
+
+def contains_redacted(value) -> bool:
+    """True when a tool argument carries a masked value back, at any depth."""
+    if isinstance(value, str):
+        return REDACTED_VALUE in value
+    if isinstance(value, dict):
+        return any(contains_redacted(v) for v in value.values())
+    if isinstance(value, list):
+        return any(contains_redacted(v) for v in value)
+    return False
+
+
+def unescape_titles(data):
+    """Return a copy of data with the HTML entities in its title and name fields (HTML_ESCAPED_TEXT_KEYS) decoded."""
+    if isinstance(data, dict):
+        return {k: (html.unescape(v) if k in HTML_ESCAPED_TEXT_KEYS and isinstance(v, str) else unescape_titles(v))
+                for k, v in data.items()}
+    if isinstance(data, list):
+        return [unescape_titles(item) for item in data]
+    return data
+
+
+def decode_json_text(data):
+    """Return a copy of data with its JSON_TEXT_KEYS fields parsed from JSON text; text that isn't JSON is kept."""
+    if isinstance(data, dict):
+        out = {}
+        for k, v in data.items():
+            if k in JSON_TEXT_KEYS and isinstance(v, str) and v.strip():
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    pass
+            out[k] = decode_json_text(v) if isinstance(v, (dict, list)) and k not in JSON_TEXT_KEYS else v
+        return out
+    if isinstance(data, list):
+        return [decode_json_text(item) for item in data]
     return data

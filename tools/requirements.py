@@ -34,14 +34,11 @@ async def list_requirements(
     project_id: Optional[int] = Field(default=None, description="Project identifier (optional - will prompt if not provided, ge=1)", ge=1),
     sprint_id: Optional[int] = Field(default=None, description="Sprint identifier for filtering requirements", ge=1),
     folder_id: str = Field(default="", description="Folder identifier (empty string fetches all root requirements)"),
-    sort_by: str = Field(default="", description="Sort order for requirements"),
+    sort_by: Optional[Literal["created_date", "last_modified", "requirement_id"]] = Field(default=None, description="Sort order (optional): 'created_date' (newest first, the default), 'last_modified' (most recently changed first) or 'requirement_id' (oldest first)"),
     search_text: str = Field(default="", description="Search text to filter requirements"),
-    is_first_load: int = Field(default=0, description="Flag indicating first load (0 or 1)"),
-    total_loaded_count: int = Field(default=0, description="Total count of requirements already loaded"),
-    page_name: str = Field(default="", description="Page name for context-specific logic"),
     report_id: str = Field(default="", description="Report identifier for filtering"),
-    req_type: str = Field(default="", description="Requirement type filter"),
-    status: str = Field(default="", description="Requirement status filter"),
+    req_type: str = Field(default="", description="Requirement type filter (optional): one of the project's requirement types, e.g. EPIC, STORY, TASK"),
+    status: str = Field(default="", description="Requirement status filter (optional): one of the project's requirement statuses, e.g. 'New', 'In Progress', 'Completed' (case-insensitive; underscores read as spaces)"),
     start_at: int = Field(default=0, description="Pagination offset (default: 0, ge=0)", ge=0),
     max_results: int = Field(default=10, description="Number of results to return (default: 10, ge=1, le=100)", ge=1, le=100),
     response_format: Literal["json", "markdown"] = Field(default="json", description="Output format: 'json' (structured dict) or 'markdown' (human-readable text)"),
@@ -57,19 +54,14 @@ async def list_requirements(
     - Folder-based filtering (folderId / all_root / subfolder expansion)
     - Sprint-based filtering (sprintId)
     - Sorting and search capabilities
-    - First load logic (isFirstLoad)
-    - Modal-specific logic (project_requirement_list_modal)
 
     Args:
         team_id: Team identifier (optional - will prompt if not provided)
         project_id: Project identifier (optional - will prompt if not provided)
         sprint_id: Sprint identifier for filtering requirements
         folder_id: Folder identifier (empty string fetches all root requirements)
-        sort_by: Sort order for requirements
+        sort_by: created_date, last_modified or requirement_id (optional)
         search_text: Search text to filter requirements
-        is_first_load: Flag indicating first load (0 or 1)
-        total_loaded_count: Total count of requirements already loaded
-        page_name: Page name for context-specific logic
         report_id: Report identifier for filtering
         req_type: Requirement type filter
         status: Requirement status filter
@@ -111,14 +103,11 @@ async def list_requirements(
         "appId": context["project_id"],
         "sprintId": sprint_id or "",
         "folderId": folder_id,
-        "sortBy": sort_by,
+        "sortBy": sort_by or "",
         "searchText": search_text,
-        "isFirstLoad": is_first_load,
-        "totalLoadedCount": total_loaded_count,
-        "pageName": page_name,
         "reportId": report_id,
         "type": req_type,
-        "status": status,
+        "status": _normalise_requirement_status(status) if status else "",
         "start_at": start_at,
         "max_results": max_results
     }

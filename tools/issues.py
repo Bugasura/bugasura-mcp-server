@@ -16,7 +16,7 @@ from utils.attachments import (
 from utils.auth import get_api_key, validate_api_key
 from utils.client import make_api_request
 from utils.formatting import (
-    filter_large_fields, paginate_upstream, picker_offset_past_end, picker_paging, respond, upstream_failure,
+    filter_large_fields, paginate_upstream, picker_offset_past_end, picker_paging, respond, unescape_titles, upstream_failure,
 )
 from utils.output_types import ToolResponse
 from utils.resolvers import (
@@ -530,7 +530,7 @@ async def get_issue(
     })
 
     # Integration settings/mappings can run to 100KB+ and are not issue data
-    return respond(filter_large_fields(response), response_format)
+    return respond(unescape_titles(filter_large_fields(response)), response_format)
 
 
 @mcp.tool(
@@ -924,7 +924,7 @@ async def list_issues(
         }
         for bug in raw_issues
     ]
-    normalized = {'status': 'OK', 'issue_list': issues, 'total_rows': total_count or len(issues)}
+    normalized = {'status': 'OK', 'issue_list': unescape_titles(issues), 'total_rows': total_count or len(issues)}
     return respond(paginate_upstream(normalized, items_key='issue_list', offset=start_at, max_results=max_results), response_format)
 
 

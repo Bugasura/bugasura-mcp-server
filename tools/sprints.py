@@ -68,7 +68,7 @@ async def list_sprints(
 @mcp.tool(
     name = "bugasura_get_sprint_details",
     title = "Get Sprint Details",
-    description = "Get detailed sprint information and statistics. Supports interactive team/project selection.",
+    description = "Get a sprint's details: name, status, start and end dates, project and whether it is archived. Fails with NotFound when the sprint is not in the project. Supports interactive team/project selection.",
     annotations={"readOnlyHint": True,  "destructiveHint": False, "idempotentHint": True,  "openWorldHint": True}
 )
 async def get_sprint_details(
@@ -78,7 +78,7 @@ async def get_sprint_details(
     response_format: Literal["json", "markdown"] = Field(default="json", description="Output format: 'json' (structured dict) or 'markdown' (human-readable text)"),
 ) -> ToolResponse:
     """
-    Get sprint details and statistics.
+    Get sprint details.
 
     Interactive flow: If team_id/project_id are not provided, this function
     will guide you through selection.
@@ -104,12 +104,17 @@ async def get_sprint_details(
     if 'status' in context and context['status'] == 'selection_required':
         return respond(context, response_format)
 
-    # Context validated - proceed with operation
-    return respond(await make_api_request('GET', '/v1/sprints/get', api_key, params={
+    response = await make_api_request('GET', '/v1/sprints/get', api_key, params={
         'team_id': context['team_id'],
         'project_id': context['project_id'],
         'sprint_id': sprint_id
-    }), response_format)
+    })
+    # The API answers OK with empty sprintDetails for a sprint outside the project.
+    if isinstance(response, dict) and response.get('status') == 'OK' and not response.get('sprintDetails'):
+        return respond({'status': 'failed', 'error': f'Sprint {sprint_id} was not found in this project',
+                        'error_type': 'NotFound',
+                        'message': 'Check the sprint id with bugasura_list_sprints for this project.'}, response_format)
+    return respond(response, response_format)
 
 
 @mcp.tool(

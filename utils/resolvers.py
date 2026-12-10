@@ -4,7 +4,9 @@ from urllib.parse import quote
 
 from pydantic import Field
 
-from config.config import logger, SPRINT_LIST_MAX_RESULTS, SPRINT_NAME_SEARCH_MAX_PAGES
+from config.config import (
+    logger, PROJECT_PICKER_PAGE_SIZE, SPRINT_LIST_MAX_RESULTS, SPRINT_NAME_SEARCH_MAX_PAGES, TEAM_PICKER_PAGE_SIZE,
+)
 from utils.auth import fetch_user_context
 from utils.client import make_api_request
 
@@ -54,6 +56,15 @@ async def select_team_project_context(api_key: str, team_id: Optional[int], proj
                 'error': 'No teams found. Please create a team first.'
             }
 
+        # Usable teams first; an account in hundreds of teams gets one page, not all of them.
+        teams = sorted(teams, key=lambda team: str(team.get('is_expired') or 0) == '1')
+        shown = teams[:TEAM_PICKER_PAGE_SIZE]
+        instruction = (f'Please call {operation_name} again with team_id parameter. '
+                       f'Example: {operation_name}(team_id=<selected_team_id>{operation_params})')
+        if len(teams) > len(shown):
+            instruction += (f' Showing {len(shown)} of {len(teams)} teams. For another team, pass its name as team_id '
+                            '(it is matched for you), or look it up with bugasura_find_team_by_name or '
+                            'bugasura_list_teams (start_at pages through all of them).')
         return {
             'status': 'selection_required',
             'step': 'team_selection',
@@ -63,8 +74,9 @@ async def select_team_project_context(api_key: str, team_id: Optional[int], proj
                 'team_name': team['team_name'],
                 'role': team['role'],
                 'is_expired': team.get('is_expired')
-            } for team in teams],
-            'instruction': f'Please call {operation_name} again with team_id parameter. Example: {operation_name}(team_id=<selected_team_id>{operation_params})'
+            } for team in shown],
+            'total': len(teams), 'count': len(shown), 'has_more': len(teams) > len(shown),
+            'instruction': instruction
         }
 
     # Step 2: If project_id not provided, fetch and return project options
@@ -103,6 +115,12 @@ async def select_team_project_context(api_key: str, team_id: Optional[int], proj
                 'error': f'No projects found in team "{selected_team.get("team_name", "Unknown Team")}". Please create a project first.'
             }
 
+        shown = projects[:PROJECT_PICKER_PAGE_SIZE]
+        instruction = (f'Please call {operation_name} again with project_id parameter. '
+                       f'Example: {operation_name}(team_id={team_id}, project_id=<selected_project_id>{operation_params})')
+        if len(projects) > len(shown):
+            instruction += (f' Showing {len(shown)} of {len(projects)} projects. For another project, look up its id '
+                            f'with bugasura_find_project_by_name or bugasura_list_projects(team_id={team_id}, search_text=...).')
         return {
             'status': 'selection_required',
             'step': 'project_selection',
@@ -112,8 +130,9 @@ async def select_team_project_context(api_key: str, team_id: Optional[int], proj
                 'project_name': proj['project_name'],
                 'platform': proj.get('platform', ''),
                 'platform_type': proj.get('platform_type', '')
-            } for proj in projects],
-            'instruction': f'Please call {operation_name} again with project_id parameter. Example: {operation_name}(team_id={team_id}, project_id=<selected_project_id>{operation_params})'
+            } for proj in shown],
+            'total': len(projects), 'count': len(shown), 'has_more': len(projects) > len(shown),
+            'instruction': instruction
         }
 
     # Both team_id and project_id provided - return validated context

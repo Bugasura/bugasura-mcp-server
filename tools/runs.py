@@ -14,7 +14,7 @@ from config.config import logger, TEST_DATA_DB_META_KEYS
 from core.app import mcp
 from utils.auth import get_api_key, validate_api_key
 from utils.client import make_api_request
-from utils.formatting import paginate_upstream, respond, upstream_failure
+from utils.formatting import decode_json_text, paginate_upstream, respond, upstream_failure
 from utils.output_types import ToolResponse
 from utils.resolvers import IdOrName, find_sprints_by_name, select_team_project_context
 
@@ -80,7 +80,7 @@ async def list_test_run_environments(
 @mcp.tool(
     name = "bugasura_list_test_runs",
     title = "List Test Runs",
-    description = "List test run executions and schedulers for a sprint. The report can be given by name (sprint/suite name) or numeric id. Interactive team/project selection and optional filters supported.",
+    description = "List test run executions and schedulers for a sprint. The report can be given by name (sprint/suite name) or numeric id. start_at and max_results page both lists; schedulers_total and schedulers_has_more tell how many schedulers there are. Interactive team/project selection and optional filters supported.",
     annotations={"readOnlyHint": True,  "destructiveHint": False, "idempotentHint": True,  "openWorldHint": True}
 )
 async def list_test_runs(
@@ -121,8 +121,12 @@ async def list_test_runs(
         return respond(upstream, response_format)
     # The runs sit under schedulerDetails; the top-level projectReportList is every sprint in the project
     details = upstream.get('schedulerDetails') or {}
+    schedulers = details.get('scheduler') or []
+    # Schedulers are paged with the same start_at / max_results as the runs, and report their own total.
+    page = schedulers[start_at:start_at + max_results]
     runs = {'status': 'OK', 'message': upstream.get('message'), 'report_id': report_id,
-            'test_runs': details.get('test_runs') or [], 'schedulers': details.get('scheduler') or []}
+            'test_runs': decode_json_text(details.get('test_runs') or []), 'schedulers': decode_json_text(page),
+            'schedulers_total': len(schedulers), 'schedulers_has_more': start_at + len(page) < len(schedulers)}
     return respond(paginate_upstream(runs, items_key='test_runs', offset=start_at, max_results=max_results, local=True),
                    response_format)
 
@@ -186,7 +190,7 @@ async def get_test_run_details(
     return respond({
         'status': 'OK',
         'message': full_resp.get('message', ''),
-        'run': matched,
+        'run': decode_json_text(matched),
         'run_id': run_id,
     }, response_format)
 
@@ -220,7 +224,7 @@ async def create_test_run(
     recurrence_type: Literal["Never", "On", "After"] = Field(default="Never", description="When the recurrence ends: 'Never', 'On' (a date) or 'After' (N occurrences). Default: Never"),
     recurrence_end_date: Optional[str] = Field(default=None, description="End date in YYYY-MM-DD (required when recurrence_type='On')"),
     recurrence_count: Optional[int] = Field(default=None, description="Number of occurrences (required when recurrence_type='After', ge=1)", ge=1),
-    execution_config: Optional[str] = Field(default=None, description="Advanced: raw executionConfig JSON string. Overrides app_build if provided (optional)."),
+    execution_config: Optional[str | dict] = Field(default=None, description="Advanced: the run's executionConfig, as an object (as bugasura_get_test_run_details returns it) or a JSON string. Overrides app_build if provided (optional)."),
 ) -> ToolResponse:
     """
     Create a test run for a sprint (report), mirroring the web UI wizard.
@@ -422,7 +426,7 @@ async def update_test_run(
     execution_status: Optional[Literal["SCHEDULED", "IN_PROGRESS", "COMPLETED", "PAUSED"]] = Field(default=None, description="New execution status (optional)"),
     environment: Optional[str] = Field(default=None, description="New test data environment: name or numeric id (optional)"),
     app_build: Optional[str] = Field(default=None, description="New app build: file name or numeric id (optional)"),
-    execution_config: Optional[str] = Field(default=None, description="Advanced: raw executionConfig JSON string. Overrides app_build if provided (optional)."),
+    execution_config: Optional[str | dict] = Field(default=None, description="Advanced: the run's executionConfig, as an object (as bugasura_get_test_run_details returns it) or a JSON string. Overrides app_build if provided (optional)."),
 ) -> ToolResponse:
     """Update an existing test run execution (partial updates supported)."""
     api_key = get_api_key()
@@ -537,7 +541,7 @@ async def update_test_run_scheduler(
     recurrence_type: Literal["Never", "On", "After"] = Field(default="Never", description="Recurrence end: 'Never', 'On' (date) or 'After' (N occurrences). Used with a frequency change. Default: Never"),
     recurrence_end_date: Optional[str] = Field(default=None, description="End date in YYYY-MM-DD (required when recurrence_type='On')"),
     recurrence_count: Optional[int] = Field(default=None, description="Number of occurrences (required when recurrence_type='After', ge=1)", ge=1),
-    execution_config: Optional[str] = Field(default=None, description="Advanced: raw executionConfig JSON string. Overrides app_build if provided (optional)."),
+    execution_config: Optional[str | dict] = Field(default=None, description="Advanced: the run's executionConfig, as an object (as bugasura_get_test_run_details returns it) or a JSON string. Overrides app_build if provided (optional)."),
 ) -> ToolResponse:
     """
     Edit a test run / scheduler, mirroring the web UI edit-run modal.
@@ -958,7 +962,7 @@ def _build_frequency_settings(
 def _build_execution_config(
     app_build_file_id: Optional[int],
     app_build_file_name: Optional[str],
-    execution_config: Optional[str],
+    execution_config: Optional[str | dict],
 ):
     """
     Build the executionConfig JSON string. A raw execution_config takes precedence;
@@ -966,6 +970,8 @@ def _build_execution_config(
 
     Returns (execution_config_json_or_None, error_dict_or_None).
     """
+    if isinstance(execution_config, dict):
+        return json.dumps(execution_config), None
     if execution_config:
         json_error = _validate_json_field(execution_config, 'execution_config')
         if json_error:

@@ -159,6 +159,8 @@ DEFAULT_ALLOWED_REDIRECT_URIS = [
     # server advertises RFC 9207 iss (we do), else a per-connector ID
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector/oauth/*",
+    # Meta Muse (Meta's personal AI agent) custom connectors
+    "https://agent.meta.ai/api/hatch/oauth/callback",
 ]
 
 # Upstream endpoints. Derived from the web/API bases; override only for unusual deployments.
@@ -260,6 +262,29 @@ SECRET_RESPONSE_KEYS = {"accesstoken", "refreshtoken", "botaccesstoken", "passwo
                         "codaapikey", "clientsecret", "slacksettings", "slackadvancedsettings", "incomingwebhook",
                         "teamownerapikey", "githubinstallationtoken", "jirasettings", "aiapiaccesstokens",
                         "figmaapikey", "openaiapikey", "hooksecretkey", "toolsintegrationsettings"}
+# What a masked value reads as in tool results.
+REDACTED_VALUE = "[REDACTED]"
+# Test data and variables whose name looks secret have their value masked: a word of the name (split on case,
+# _ - . and spaces) in SECRET_NAME_WORDS, or the name with separators dropped containing a SECRET_NAME_PARTS entry.
+SECRET_NAME_WORDS = {"pass", "password", "passwd", "passcode", "pwd", "secret", "token", "otp", "credential",
+                     "credentials"}
+SECRET_NAME_PARTS = ("password", "passwd", "passcode", "secret", "token", "apikey", "accesskey", "privatekey",
+                     "credential")
+# A dict holding one of these names next to one of the value fields is a test data entry or variable.
+TEST_DATA_NAME_FIELDS = ("key", "variable", "variable_key", "variableKey")
+TEST_DATA_VALUE_FIELDS = ("value", "variable_value", "variableValue")
+# Fields holding test data as text (stored JSON, HTML-escaped JSON, or "name : value" / "0 : [type,key,value]").
+TEST_DATA_TEXT_FIELDS = {"test_data", "original_test_data"}
+# Tool arguments that can carry masked test data back. A masked value in them is refused, except where the tool
+# puts the stored value back itself (update_test_case's test_data, update_test_data_variable's value).
+REDACTED_INPUT_ARGS = {
+    "bugasura_create_test_case": {"test_data"},
+    "bugasura_update_test_case": {"test_data"},
+    "bugasura_create_test_data_variable": {"value"},
+    "bugasura_update_test_data_variable": {"value"},
+    "bugasura_testpert_update_testplan": {"sprint_test_data", "test_plan_details"},
+}
+REDACTED_INPUT_RESTORED = {("bugasura_update_test_case", "test_data"), ("bugasura_update_test_data_variable", "value")}
 
 # Extensions the Knowledge Base accepts on an upload (matches the web app's file picker).
 KB_DOC_EXTS = {'txt', 'pdf', 'doc', 'docx', 'md'}
@@ -305,11 +330,22 @@ TEST_CASE_LIST_API_PAGE_SIZE = 25
 # One paged call per menu page, so a full page means more may follow.
 TEST_CASE_PICKER_PAGE_SIZE = TEST_CASE_LIST_API_PAGE_SIZE
 TEST_CASE_COMMENT_PICKER_PAGE_SIZE = 20
+# Teams / projects the team-then-project menu lists; past that it points to the name lookups and paged lists.
+TEAM_PICKER_PAGE_SIZE = 50
+PROJECT_PICKER_PAGE_SIZE = 50
 # Most options a markdown menu lists: the largest picker page, so no row of a paged menu is hidden.
 MARKDOWN_MAX_OPTIONS = max(SPRINT_PICKER_PAGE_SIZE, ISSUE_PICKER_PAGE_SIZE, ISSUE_COMMENT_PICKER_PAGE_SIZE,
-                           TEST_CASE_PICKER_PAGE_SIZE, TEST_CASE_COMMENT_PICKER_PAGE_SIZE)
+                           TEST_CASE_PICKER_PAGE_SIZE, TEST_CASE_COMMENT_PICKER_PAGE_SIZE,
+                           TEAM_PICKER_PAGE_SIZE, PROJECT_PICKER_PAGE_SIZE)
 # Lists a markdown envelope shows besides its items (bugasura_list_test_run_environments' app builds).
 MARKDOWN_EXTRA_LIST_KEYS = ('appBuildList',)
+# Fields the API returns as JSON text inside its JSON; tool results carry them decoded.
+JSON_TEXT_KEYS = {'execution_config'}
+# Title and name fields the API returns HTML-escaped (&quot;, &mdash;); shown decoded. Descriptions may hold
+# markup, so they stay as stored.
+HTML_ESCAPED_TEXT_KEYS = {'summary', 'reason', 'sprint_name', 'report_name', 'project_name', 'app_name', 'team_name'}
+# Nesting the markdown detail view renders as bullets; anything deeper is shown as inline JSON.
+MARKDOWN_MAX_DEPTH = 4
 # Per-file cap for issue/comment/requirement attachments sent by the MCP (the API's own limits are
 # per team plan for issues and 100 MB for requirements)
 ATTACHMENT_MAX_FILE_SIZE_MB = 100
