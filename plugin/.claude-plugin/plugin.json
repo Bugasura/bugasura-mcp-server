@@ -10,7 +10,6 @@
   "homepage": "https://github.com/Bugasura/bugasura-mcp-server#readme",
   "repository": "https://github.com/Bugasura/bugasura-mcp-server",
   "license": "MIT",
-  "icon": ".claude-plugin/icon.png",
   "privacyPolicyUrl": "https://bugasura.io/privacy/",
   "keywords": ["bug tracking", "test management", "qa", "test cases", "sprints", "issues"]
 }
